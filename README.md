@@ -24,3 +24,5 @@ A second hand market place store REST API to apply backend best practice
     - Vitest
 - Package manager
     - npm
+- Containerization
+    - docker
