@@ -17,12 +17,10 @@ services:
       retries: 10
 
   migrate:
-    build:
-      context: .
-      target: build
-    command: npx prisma migrate deploy
-    environment:
-      DATABASE_URL: postgresql://store:${POSTGRES_PASSWORD:-store}@db:5432/store
+    image: postgres:17
+    command: psql -v ON_ERROR_STOP=1 -f /schema.sql postgresql://store:${POSTGRES_PASSWORD:-store}@db:5432/store
+    volumes:
+      - ./db/schema.sql:/schema.sql:ro
     depends_on:
       db:
         condition: service_healthy

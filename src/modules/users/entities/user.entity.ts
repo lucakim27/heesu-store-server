@@ -1,5 +1,10 @@
-import type { User } from '../../../generated/prisma/client.js';
-
-export type { User };
+export interface User {
+  id: string;
+  email: string;
+  name: string;
+  passwordHash: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
 
 export type PublicUser = Omit<User, 'passwordHash'>;

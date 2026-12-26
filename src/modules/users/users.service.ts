@@ -1,29 +1,20 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma } from '../../generated/prisma/client.js';
-import { PrismaService } from '../../shared/prisma/prisma.service.js';
 import { hashPassword } from '../../utils/password.js';
 import { CreateUserDto } from './dto/create-user.dto.js';
 import { UpdateUserDto } from './dto/update-user.dto.js';
 import type { PublicUser, User } from './entities/user.entity.js';
-
-const omitHash = { passwordHash: true } as const;
+import { DuplicateEmailError, UsersRepository } from './users.repository.js';
 
 @Injectable()
 export class UsersService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly users: UsersRepository) {}
 
   findAll(): Promise<PublicUser[]> {
-    return this.prisma.user.findMany({
-      omit: omitHash,
-      orderBy: { createdAt: 'desc' },
-    });
+    return this.users.findAll();
   }
 
   async findOne(id: string): Promise<PublicUser> {
-    const user = await this.prisma.user.findUnique({
-      where: { id },
-      omit: omitHash,
-    });
+    const user = await this.users.findById(id);
     if (!user) {
       throw new NotFoundException(`User ${id} not found`);
     }
@@ -31,18 +22,16 @@ export class UsersService {
   }
 
   findByEmail(email: string): Promise<User | null> {
-    return this.prisma.user.findUnique({ where: { email: email.toLowerCase() } });
+    return this.users.findByEmail(email.toLowerCase());
   }
 
   async create(dto: CreateUserDto): Promise<PublicUser> {
+    const passwordHash = await hashPassword(dto.password);
     try {
-      return await this.prisma.user.create({
-        data: {
-          email: dto.email.toLowerCase(),
-          name: dto.name,
-          passwordHash: await hashPassword(dto.password),
-        },
-        omit: omitHash,
+      return await this.users.create({
+        email: dto.email.toLowerCase(),
+        name: dto.name,
+        passwordHash,
       });
     } catch (error) {
       this.rethrowIfDuplicateEmail(error);
@@ -51,21 +40,19 @@ export class UsersService {
   }
 
   async update(id: string, dto: UpdateUserDto): Promise<PublicUser> {
-    await this.findOne(id);
-
-    const data: Prisma.UserUpdateInput = {};
-    if (dto.email !== undefined) data.email = dto.email.toLowerCase();
-    if (dto.name !== undefined) data.name = dto.name;
-    if (dto.password !== undefined) {
-      data.passwordHash = await hashPassword(dto.password);
-    }
+    const passwordHash =
+      dto.password !== undefined ? await hashPassword(dto.password) : undefined;
 
     try {
-      return await this.prisma.user.update({
-        where: { id },
-        data,
-        omit: omitHash,
+      const user = await this.users.update(id, {
+        email: dto.email?.toLowerCase(),
+        name: dto.name,
+        passwordHash,
       });
+      if (!user) {
+        throw new NotFoundException(`User ${id} not found`);
+      }
+      return user;
     } catch (error) {
       this.rethrowIfDuplicateEmail(error);
       throw error;
@@ -73,15 +60,14 @@ export class UsersService {
   }
 
   async remove(id: string): Promise<void> {
-    await this.findOne(id);
-    await this.prisma.user.delete({ where: { id } });
+    const deleted = await this.users.delete(id);
+    if (!deleted) {
+      throw new NotFoundException(`User ${id} not found`);
+    }
   }
 
   private rethrowIfDuplicateEmail(error: unknown): void {
-    if (
-      error instanceof Prisma.PrismaClientKnownRequestError &&
-      error.code === 'P2002'
-    ) {
+    if (error instanceof DuplicateEmailError) {
       throw new ConflictException('Email is already registered');
     }
   }
