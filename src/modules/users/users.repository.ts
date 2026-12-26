@@ -1,13 +1,27 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { DatabaseService } from '../../shared/database/database.service.js';
-import type { PublicUser, User } from './entities/user.entity.js';
+import type { Account, PublicUser, User } from './entities/user.entity.js';
 
-const PUBLIC_COLUMNS = '"id", "email", "name", "createdAt", "updatedAt"';
+const PUBLIC_COLUMNS = '"id", "username", "name", "photo", "bio", "createdAt"';
 
-export class DuplicateEmailError extends Error {}
+// to_char keeps the date as text, so time zones can't shift it.
+const DOB_COLUMN = `to_char("dob", 'YYYY-MM-DD') AS "dob"`;
+const ACCOUNT_COLUMNS = `${PUBLIC_COLUMNS}, "email", "phone", "updatedAt", ${DOB_COLUMN}`;
 
-export type NewUser = Pick<User, 'email' | 'name' | 'passwordHash'>;
+const WRITABLE = [
+  'email',
+  'username',
+  'name',
+  'passwordHash',
+  'phone',
+  'photo',
+  'bio',
+  'dob',
+] as const;
+
+export type UserData = Partial<Pick<User, (typeof WRITABLE)[number]>>;
+export type NewUser = UserData & Pick<User, 'email' | 'name' | 'passwordHash'>;
 
 @Injectable()
 export class UsersRepository {
@@ -23,11 +37,7 @@ export class UsersRepository {
 
   async findById(id: string): Promise<PublicUser | null> {
     const [user] = await this.db.query<PublicUser>(
-      `
-      SELECT ${PUBLIC_COLUMNS}
-      FROM "users"
-      WHERE "id" = $1
-      `,
+      `SELECT ${PUBLIC_COLUMNS} FROM "users" WHERE "id" = $1`,
       [id],
     );
     return user ?? null;
@@ -35,82 +45,56 @@ export class UsersRepository {
 
   async findByEmail(email: string): Promise<User | null> {
     const [user] = await this.db.query<User>(
-      `
-      SELECT *
-      FROM "users"
-      WHERE "email" = $1
-      `,
+      `SELECT ${ACCOUNT_COLUMNS}, "passwordHash" FROM "users" WHERE "email" = $1`,
       [email],
     );
     return user ?? null;
   }
 
-  async create(data: NewUser): Promise<PublicUser> {
-    try {
-      const [user] = await this.db.query<PublicUser>(
-        `
-        INSERT INTO "users" (
-          "id",
-          "email",
-          "name",
-          "passwordHash",
-          "updatedAt"
-        )
-        VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP)
-        RETURNING ${PUBLIC_COLUMNS}
-        `,
-        [randomUUID(), data.email, data.name, data.passwordHash],
-      );
-      return user;
-    } catch (error) {
-      throw this.translate(error);
-    }
+  async create(data: NewUser): Promise<Account> {
+    const columns = WRITABLE.filter((column) => data[column] !== undefined);
+    const names = columns.map((column) => `"${column}"`).join(', ');
+    const placeholders = columns.map((_, i) => `$${i + 2}`).join(', ');
+
+    const [user] = await this.db.query<Account>(
+      `
+      INSERT INTO "users" ("id", ${names}, "updatedAt")
+      VALUES ($1, ${placeholders}, CURRENT_TIMESTAMP)
+      RETURNING ${ACCOUNT_COLUMNS}
+      `,
+      [randomUUID(), ...columns.map((column) => data[column])],
+    );
+    return user;
   }
 
-  async update(id: string, changes: Partial<NewUser>): Promise<PublicUser | null> {
+  async update(id: string, changes: UserData): Promise<Account | null> {
     const sets = ['"updatedAt" = CURRENT_TIMESTAMP'];
     const params: unknown[] = [id];
 
-    for (const column of ['email', 'name', 'passwordHash'] as const) {
+    for (const column of WRITABLE) {
       if (changes[column] !== undefined) {
         params.push(changes[column]);
         sets.push(`"${column}" = $${params.length}`);
       }
     }
 
-    try {
-      const [user] = await this.db.query<PublicUser>(
-        `
-        UPDATE "users"
-        SET ${sets.join(', ')}
-        WHERE "id" = $1
-        RETURNING ${PUBLIC_COLUMNS}
-        `,
-        params,
-      );
-      return user ?? null;
-    } catch (error) {
-      throw this.translate(error);
-    }
+    const [user] = await this.db.query<Account>(
+      `
+      UPDATE "users"
+      SET ${sets.join(', ')}
+      WHERE "id" = $1
+      RETURNING ${ACCOUNT_COLUMNS}
+      `,
+      params,
+    );
+    return user ?? null;
   }
 
   async delete(id: string): Promise<boolean> {
     const deleted = await this.db.query(
-      `
-      DELETE FROM "users"
-      WHERE "id" = $1
-      RETURNING "id"
-      `,
+      `DELETE FROM "users" WHERE "id" = $1 RETURNING "id"`,
       [id],
     );
     return deleted.length > 0;
-  }
-
-  private translate(error: unknown): unknown {
-    const { code, constraint } = error as { code?: string; constraint?: string };
-    if (code === '23505' && constraint === 'users_email_key') {
-      return new DuplicateEmailError();
-    }
-    return error;
   }
 }
